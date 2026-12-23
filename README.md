@@ -1,6 +1,6 @@
 # PayCrypto Node.js Client
 
-Node.js client for [paycrypto.one](https://paycrypto.one) API: signature or private-key auth, invoices, widget, user, currency rates.
+Клиент для платежного API PayCrypto. Поддерживает каталог монет и сетей мерчанта, инвойсы, виджет и курсы валют.
 
 - **NPM:** [paycrypto-node-client](https://www.npmjs.com/package/paycrypto-node-client)
 - **GitHub:** [PayCryptoOne/paycrypto-node-client](https://github.com/PayCryptoOne/paycrypto-node-client)
@@ -21,7 +21,7 @@ import { PayCryptoClient } from 'paycrypto-node-client';
 const client = new PayCryptoClient({
   publicKey: process.env.PAYCRYPTO_PUBLIC_KEY!,
   privateKey: process.env.PAYCRYPTO_PRIVATE_KEY!,
-  baseUrl: process.env.PAYCRYPTO_BASE_URL ?? 'https://api.paycrypto.one/api/v1',
+  baseUrl: process.env.PAYCRYPTO_BASE_URL,
   authMode: 'signature',
 });
 ```
@@ -32,18 +32,33 @@ const client = new PayCryptoClient({
 
 ## Примеры по эндпоинтам
 
+### Доступные монеты и сети — `GET /api/v1/payment-options`
+
+Метод `getPaymentOptions()` возвращает `ApiEnvelope<PaymentOption[]>`. Каталог содержит пары монеты и сети, доступные для приёма платежей по активным кошелькам мерчанта. Параметры запроса отсутствуют. Пустой каталог возвращается как `data: []`.
+
+```ts
+const { data: options } = await client.getPaymentOptions();
+for (const option of options) {
+  console.log(option.cryptocurrency, option.network, option.network_label);
+}
+```
+
+Поля `icon_url` и `network_icon_url` содержат адреса иконок. Используйте значения из API как есть. Дополнительные поля сохраняются в ответе. Ошибки API и некорректный формат ответа представлены `PayCryptoApiError` с `statusCode` и `responseBody`.
+
 ### Создание инвойса — `POST /invoice`
 
 ```ts
+const option = options[0];
+if (!option) throw new Error('Нет доступных способов оплаты');
 const { data } = await client.createInvoice({
   amount: 10.5,
   client_reference_id: `order-${Date.now()}`,
   currency: 'USD',
-  cryptocurrency: 'USDT',
-  network: 'TRC-20',
+  cryptocurrency: option.cryptocurrency,
+  network: option.network,
   metadata: 'my-order',
 });
-console.log(data);
+const invoiceId = data.id;
 ```
 
 ### Виджет инвойса — `POST /invoice/widget`
@@ -93,7 +108,7 @@ console.log(data);
 
 ```ts
 const { data } = await client.confirmInvoice(invoiceId, {
-  transactionId: 'tx-hash-or-id',
+  transactionId: paidTransactionId,
 });
 console.log(data);
 ```
@@ -119,10 +134,29 @@ const { data } = await client.getCurrencyRateStatus('USD');
 console.log(data);
 ```
 
-## Тесты
+## Миграция с 1.1
 
-```bash
-npm test
-npm run smoke
-npm run e2e
+- ID инвойса в ответах создания, поиска, списка и просмотра — строковый UUID. Передавайте UUID в `getInvoice()` и `confirmInvoice()`. Если сохранился только числовой ID, найдите инвойс по точному `client_reference_id` через `searchInvoices()` и сохраните UUID из результата. Текущая валидация `GET /invoices` ограничивает фильтр `id` 32 символами. Для точного поиска по UUID используйте `getInvoice()`.
+- Заголовок `private-key` устарел и может быть отключён на сервере. Замените `authMode: 'private-key'` на `authMode: 'signature'`. Подпись v1 остаётся режимом по умолчанию. При `signatureVersion: 2` параметры запроса, включая фильтры и пагинацию, также входят в подпись.
+- В ответах автоматически оплаченные инвойсы имеют статус `completed`, включая позднюю оплату. Для выборки всех оплаченных инвойсов, включая ручные подтверждения, используйте фильтр `paid_all`.
+- Для ручного подтверждения передавайте идентификатор фактической транзакции. API проверяет платёж и может вернуть 4xx при несовпадении суммы, адреса или статуса. Для `back_url` и `cancel_url` используйте публичные HTTP(S) URL без учётных данных. `GET /invoices` отклоняет неизвестные параметры и допускает `limit` от 1 до 100.
+
+```ts
+const client = new PayCryptoClient({
+  publicKey: process.env.PAYCRYPTO_PUBLIC_KEY!,
+  privateKey: process.env.PAYCRYPTO_PRIVATE_KEY!,
+  baseUrl: process.env.PAYCRYPTO_BASE_URL,
+  authMode: 'signature',
+  signatureVersion: 2,
+});
+const { data: matches } = await client.searchInvoices('order-123');
+const invoice = matches.find((item) => item.client_reference_id === 'order-123');
+if (invoice) await client.getInvoice(invoice.id);
 ```
+
+## Проверки
+
+- `npm test` запускает локальные тесты с синтетическими ответами.
+- `npm run build` собирает ESM, CommonJS и типы.
+- `npm run smoke` делает read-only запрос каталога. Укажите адрес mock или staging API с суффиксом `/api/v1` и тестовые ключи через `PAYCRYPTO_BASE_URL`, `PAYCRYPTO_PUBLIC_KEY` и `PAYCRYPTO_PRIVATE_KEY`. Скрипт выводит количество вариантов оплаты.
+- `npm run e2e` создаёт тестовые инвойсы на указанном стенде. Используйте тестового мерчанта с доступной парой монеты и сети. Контракт ручного подтверждения проверяется на mock API.

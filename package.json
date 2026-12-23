@@ -1,6 +1,6 @@
 {
   "name": "paycrypto-node-client",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "Node.js client for PayCrypto API v1",
   "license": "MIT",
   "type": "module",
@@ -9,14 +9,20 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/cjs/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.cts",
+        "default": "./dist/cjs/index.cjs"
+      }
     }
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node scripts/cjs-rename.mjs",
