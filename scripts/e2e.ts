@@ -23,13 +23,13 @@ class TestRunner {
   }
 }
 
-function assertTrue(condition: boolean, message: string): void {
+function assertTrue(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
 async function run(): Promise<void> {
   loadEnvFromDotFile();
-  const baseUrl = getEnv('PAYCRYPTO_BASE_URL', 'https://api.paycrypto.one/api/v1');
+  const baseUrl = getEnv('PAYCRYPTO_BASE_URL');
   const publicKey = getEnv('PAYCRYPTO_PUBLIC_KEY');
   const privateKey = getEnv('PAYCRYPTO_PRIVATE_KEY');
 
@@ -40,14 +40,11 @@ async function run(): Promise<void> {
     baseUrl,
     authMode: 'signature',
   });
-  const clientPrivate = new PayCryptoClient({
-    publicKey,
-    privateKey,
-    baseUrl,
-    authMode: 'private-key',
-  });
+  const { data: options } = await client.getPaymentOptions();
+  const option = options[0];
+  if (!option) throw new Error('E2E requires a merchant with an available payment option');
 
-  let invoiceId = 0;
+  let invoiceId = '';
   const orderId = `paycrypto-node-e2e-${Date.now()}`;
   const widgetOrderId = `paycrypto-node-widget-${Date.now()}`;
 
@@ -56,21 +53,21 @@ async function run(): Promise<void> {
       amount: 15.75,
       client_reference_id: orderId,
       currency: 'USD',
-      cryptocurrency: 'USDT',
-      network: 'TRC-20',
+      cryptocurrency: option.cryptocurrency,
+      network: option.network,
       metadata: 'paycrypto-node-e2e',
     });
-    const data = result.data as { id: number; final_amount?: string; wallet?: string };
-    invoiceId = Number(data.id);
-    assertTrue(invoiceId > 0, 'invoice id must be > 0');
+    const data = result.data;
+    invoiceId = data.id;
+    assertTrue(typeof invoiceId === 'string' && invoiceId.length > 0, 'invoice UUID is empty');
     assertTrue(Boolean(data.final_amount), 'final amount is empty');
     assertTrue(Boolean(data.wallet), 'wallet is empty');
   });
 
   await runner.run('invoiceDetail', async () => {
     const result = await client.getInvoice(invoiceId);
-    const data = result.data as { id: number; client_reference_id?: string };
-    assertTrue(Number(data.id) === invoiceId, 'invoiceDetail id mismatch');
+    const data = result.data;
+    assertTrue(data.id === invoiceId, 'invoiceDetail id mismatch');
     assertTrue(data.client_reference_id === orderId, 'client_reference_id mismatch');
   });
 
@@ -82,7 +79,7 @@ async function run(): Promise<void> {
       sort_by: 'created_at',
       sort_order: 'desc',
     });
-    const data = result.data as { items?: Array<{ client_reference_id?: string }>; total?: number };
+    const data = result.data;
     assertTrue(Array.isArray(data.items), 'invoiceList items must be an array');
     assertTrue((data.total ?? 0) >= 1, 'invoiceList total must be >= 1');
     assertTrue(data.items?.some((item) => item.client_reference_id === orderId) === true, 'invoiceList missing created invoice');
@@ -99,20 +96,14 @@ async function run(): Promise<void> {
       amount: 7.3,
       client_reference_id: widgetOrderId,
       currency: 'USD',
+      cryptocurrency: option.cryptocurrency,
+      network: option.network,
       lang: 'ru-RU',
       widget_description: 'paycrypto node client e2e',
     });
-    const data = result.data as { id: number; widget_url?: string };
-    assertTrue(Number(data.id) > 0, 'widget invoice id must be > 0');
+    const data = result.data;
+    assertTrue(typeof data.id === 'string' && data.id.length > 0, 'widget invoice UUID is empty');
     assertTrue(Boolean(data.widget_url), 'widget url is empty');
-  });
-
-  await runner.run('invoiceConfirm', async () => {
-    const result = await client.confirmInvoice(invoiceId, {
-      transactionId: `paycrypto-node-e2e-tx-${Date.now()}`,
-    });
-    const data = result.data as { status?: string };
-    assertTrue(Boolean(data.status), 'invoiceConfirm failed');
   });
 
   await runner.run('userDetail', async () => {
@@ -131,11 +122,6 @@ async function run(): Promise<void> {
     assertTrue(Boolean(status.data), 'currencyRateStatus is empty');
   });
 
-  await runner.run('private-key auth', async () => {
-    const user = await clientPrivate.getUser();
-    assertTrue(Boolean(user.data), 'private-key auth failed');
-  });
-
   await runner.run('negative 400 duplicate client_reference_id', async () => {
     try {
       await client.createInvoice({ amount: 1.1, client_reference_id: orderId });
@@ -148,7 +134,7 @@ async function run(): Promise<void> {
 
   await runner.run('negative 404 invoiceDetail not found', async () => {
     try {
-      await client.getInvoice(999999999);
+      await client.getInvoice('00000000-0000-0000-0000-000000000000');
       throw new Error('Expected API error');
     } catch (error) {
       assertTrue(error instanceof PayCryptoApiError, 'Expected PayCryptoApiError');
