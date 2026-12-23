@@ -4,13 +4,14 @@ export function buildSignedPayload(
   body: Record<string, unknown> | undefined,
   publicKey: string,
 ): string {
-  const params: Record<string, string> = { api_key: publicKey };
+  const params: Record<string, string> = Object.create(null);
   if (body) {
     for (const [key, value] of Object.entries(body)) {
       if (value === undefined || value === null) continue;
       params[key] = String(value);
     }
   }
+  params.api_key = publicKey;
   const sorted = Object.entries(params).sort(([a], [b]) => a.localeCompare(b));
   const query = new URLSearchParams();
   for (const [key, value] of sorted) {

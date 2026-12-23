@@ -7,12 +7,39 @@ export interface PayCryptoClientOptions {
   privateKey: string;
   baseUrl?: string;
   authMode?: AuthMode;
+  signatureVersion?: 1 | 2;
   fetchImpl?: typeof fetch;
 }
 
 export interface ApiEnvelope<T> {
   success: boolean;
   data: T;
+}
+
+export interface PaymentOption {
+  cryptocurrency: string;
+  network: string;
+  network_label: string;
+  icon_url: string;
+  network_icon_url: string;
+}
+
+export interface MerchantUser {
+  id: string;
+  status: string;
+  balance: number;
+  currency: string;
+}
+
+export interface CurrencyRateListItem {
+  currency: string;
+  rate: number;
+  status: 'enabled' | 'disabled';
+}
+
+export interface CurrencyRateStatus {
+  status: CurrencyRateListItem['status'] | 'not_supported';
+  rate: number | null;
 }
 
 export interface CreateInvoicePayload {
@@ -35,6 +62,19 @@ export interface ConfirmInvoicePayload {
   transactionId: string;
 }
 
+export interface CreateInvoiceResult {
+  id: string;
+  final_amount: string;
+  cryptocurrency: string;
+  network: string;
+  wallet: string;
+  expire_at: number;
+}
+
+export interface CreateWidgetResult extends CreateInvoiceResult {
+  widget_url: string;
+}
+
 export interface InvoiceListQuery {
   id?: string;
   status?: string;
@@ -52,19 +92,14 @@ export interface InvoiceListQuery {
   offset?: number;
 }
 
-export interface InvoiceListItem {
-  id: number;
-  merchant_id: string;
-  merchant_name: string | null;
+export interface InvoiceDetail {
+  id: string;
   cryptocurrency: string;
   network: string;
   wallet: string;
   payer_wallet: string | null;
   transaction_id: string | null;
   transaction_explorer_url: string | null;
-  source_currency: string | null;
-  source_amount: string | null;
-  payment_amount: string | null;
   final_amount: number;
   requested_amount: string;
   status: string;
@@ -73,6 +108,20 @@ export interface InvoiceListItem {
   created_at: number;
   paid_at: number | null;
   expire_at: number;
+}
+
+export interface InvoiceSearchItem extends InvoiceDetail {
+  source_currency: string | null;
+}
+
+export interface ConfirmInvoiceResult extends InvoiceSearchItem {
+  source_amount: string | null;
+}
+
+export interface InvoiceListItem extends ConfirmInvoiceResult {
+  merchant_id: string;
+  merchant_name: string | null;
+  payment_amount: string | null;
 }
 
 export interface InvoiceListResult {

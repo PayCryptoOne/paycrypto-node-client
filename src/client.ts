@@ -1,13 +1,33 @@
 import { buildSignedPayload, computeSignature } from './signature.js';
 import type {
   ApiEnvelope,
+  AuthMode,
   ConfirmInvoicePayload,
+  ConfirmInvoiceResult,
   CreateInvoicePayload,
+  CreateInvoiceResult,
   CreateWidgetPayload,
+  CreateWidgetResult,
+  CurrencyRateListItem,
+  CurrencyRateStatus,
+  InvoiceDetail,
   InvoiceListQuery,
   InvoiceListResult,
+  InvoiceSearchItem,
+  MerchantUser,
+  PaymentOption,
   PayCryptoClientOptions,
 } from './types.js';
+
+function isPaymentOption(value: unknown): value is PaymentOption {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const option = value as Record<string, unknown>;
+  return typeof option.cryptocurrency === 'string'
+    && typeof option.network === 'string'
+    && typeof option.network_label === 'string'
+    && typeof option.icon_url === 'string'
+    && typeof option.network_icon_url === 'string';
+}
 
 export class PayCryptoApiError extends Error {
   statusCode: number;
@@ -24,7 +44,8 @@ export class PayCryptoApiError extends Error {
 export class PayCryptoClient {
   private readonly publicKey: string;
   private readonly privateKey: string;
-  private readonly authMode: 'signature' | 'private-key';
+  private readonly authMode: AuthMode;
+  private readonly signatureVersion: 1 | 2;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
 
@@ -32,49 +53,56 @@ export class PayCryptoClient {
     this.publicKey = options.publicKey.trim();
     this.privateKey = options.privateKey.trim();
     this.authMode = options.authMode ?? 'signature';
+    this.signatureVersion = options.signatureVersion ?? 1;
     this.baseUrl = (options.baseUrl ?? 'https://api.paycrypto.one/api/v1').replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;
     if (!this.publicKey) throw new Error('publicKey is required');
     if (!this.privateKey) throw new Error('privateKey is required');
   }
 
-  async createInvoice(payload: CreateInvoicePayload): Promise<ApiEnvelope<unknown>> {
+  async createInvoice(payload: CreateInvoicePayload): Promise<ApiEnvelope<CreateInvoiceResult>> {
     return this.request('POST', 'invoice', this.asBody(payload));
   }
 
-  async createWidget(payload: CreateWidgetPayload): Promise<ApiEnvelope<unknown>> {
+  async createWidget(payload: CreateWidgetPayload): Promise<ApiEnvelope<CreateWidgetResult>> {
     return this.request('POST', 'invoice/widget', this.asBody(payload));
   }
 
-  async getInvoice(id: number | string): Promise<ApiEnvelope<unknown>> {
-    return this.request('GET', `invoice/${id}`);
+  async getInvoice(id: string): Promise<ApiEnvelope<InvoiceDetail>> {
+    return this.request('GET', `invoice/${encodeURIComponent(id)}`);
   }
 
   async getInvoiceList(query: InvoiceListQuery = {}): Promise<ApiEnvelope<InvoiceListResult>> {
-    return this.request('GET', this.buildPathWithQuery('invoices', query)) as Promise<ApiEnvelope<InvoiceListResult>>;
+    return this.request('GET', this.buildPathWithQuery('invoices', query));
   }
 
-  async searchInvoices(query: string): Promise<ApiEnvelope<unknown>> {
+  async searchInvoices(query: string): Promise<ApiEnvelope<InvoiceSearchItem[]>> {
     return this.request('GET', `invoice?query=${encodeURIComponent(query)}`);
   }
 
-  async confirmInvoice(id: number | string, payload: ConfirmInvoicePayload): Promise<ApiEnvelope<unknown>> {
-    return this.request('PUT', `invoice/confirm/${id}`, this.asBody(payload));
+  async confirmInvoice(id: string, payload: ConfirmInvoicePayload): Promise<ApiEnvelope<ConfirmInvoiceResult>> {
+    return this.request('PUT', `invoice/confirm/${encodeURIComponent(id)}`, this.asBody(payload));
   }
 
-  async getUser(): Promise<ApiEnvelope<unknown>> {
+  async getUser(): Promise<ApiEnvelope<MerchantUser>> {
     return this.request('GET', 'user');
   }
 
-  async getCurrencyRateList(): Promise<ApiEnvelope<unknown>> {
+  async getPaymentOptions(): Promise<ApiEnvelope<PaymentOption[]>> {
+    return this.request('GET', 'payment-options', undefined, (data): data is PaymentOption[] =>
+      Array.isArray(data) && data.every(isPaymentOption),
+    );
+  }
+
+  async getCurrencyRateList(): Promise<ApiEnvelope<CurrencyRateListItem[]>> {
     return this.request('GET', 'currency-rate');
   }
 
-  async getCurrencyRateStatus(currency: string): Promise<ApiEnvelope<unknown>> {
+  async getCurrencyRateStatus(currency: string): Promise<ApiEnvelope<CurrencyRateStatus>> {
     return this.request('GET', `currency-rate/${encodeURIComponent(currency)}/status`);
   }
 
-  private buildHeaders(body: Record<string, unknown> | undefined): HeadersInit {
+  private buildHeaders(path: string, body: Record<string, unknown> | undefined): HeadersInit {
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
@@ -84,7 +112,13 @@ export class PayCryptoClient {
       headers['private-key'] = this.privateKey;
       return headers;
     }
-    const payload = buildSignedPayload(body, this.publicKey);
+    let signedParams = body;
+    if (this.signatureVersion === 2) {
+      headers['X-Signature-Version'] = '2';
+      const [, query] = path.split('?', 2);
+      signedParams = { ...Object.fromEntries(new URLSearchParams(query)), ...body };
+    }
+    const payload = buildSignedPayload(signedParams, this.publicKey);
     headers.signature = computeSignature(payload, this.privateKey);
     return headers;
   }
@@ -99,15 +133,16 @@ export class PayCryptoClient {
     return queryString ? `${path}?${queryString}` : path;
   }
 
-  private async request(
+  private async request<T>(
     method: 'GET' | 'POST' | 'PUT',
     path: string,
     body?: Record<string, unknown>,
-  ): Promise<ApiEnvelope<unknown>> {
+    validateData?: (data: unknown) => data is T,
+  ): Promise<ApiEnvelope<T>> {
     const url = `${this.baseUrl}/${path.replace(/^\/+/, '')}`;
     const response = await this.fetchImpl(url, {
       method,
-      headers: this.buildHeaders(method === 'GET' ? undefined : body),
+      headers: this.buildHeaders(path, method === 'GET' ? undefined : body),
       body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
     });
     const text = await response.text();
@@ -129,7 +164,10 @@ export class PayCryptoClient {
         `HTTP ${response.status}`;
       throw new PayCryptoApiError(message, response.status, parsed);
     }
-    return envelope;
+    if (validateData && !validateData(envelope.data)) {
+      throw new PayCryptoApiError(`Invalid ${path} response`, response.status, parsed);
+    }
+    return envelope as ApiEnvelope<T>;
   }
 
   private asBody(value: object): Record<string, unknown> {
